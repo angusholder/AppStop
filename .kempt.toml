@@ -1,0 +1,9 @@
+# kempt configuration: https://github.com/ZacSweers/kempt
+# Run `kempt --help` to see all options.
+
+[ktfmt]
+version = "0.65.1"
+style = "kotlinlang"
+
+[hook]
+mode = "format"   # format | check
