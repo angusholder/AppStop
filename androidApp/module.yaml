@@ -17,3 +17,4 @@ settings:
     minSdk: 28
     applicationId: com.github.angusholder.appstop
     namespace: com.github.angusholder.appstop
+    signing: enabled

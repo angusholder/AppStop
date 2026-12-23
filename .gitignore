@@ -7,3 +7,9 @@
 **/xcshareddata/WorkspaceSettings.xcsettings
 xcuserdata
 /.codex/config.toml
+
+# Local Android release signing
+/androidApp/keystore.properties
+*.jks
+*.keystore
+*.p12
