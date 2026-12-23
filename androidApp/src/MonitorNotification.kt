@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import java.time.Duration
 
 /** Reuse the foreground service notification so there is only one ongoing item. */
 internal class MonitorNotification(private val context: Context) {
@@ -65,8 +66,8 @@ internal class MonitorNotification(private val context: Context) {
         manager.notify(ID, initial())
     }
 
-    fun showRemaining(app: String, rule: Rule, remainingMillis: Long) {
-        val seconds = (remainingMillis + 999) / 1000
+    fun showRemaining(app: String, rule: Rule, remaining: Duration) {
+        val seconds = remaining.countdownSeconds()
         val update = Countdown(app, rule.id, seconds)
         if (update == lastUpdate || !manager.areNotificationsEnabled()) return
         val scheduleName = rule.name.ifBlank { rule.apps.joinToString(transform = ::appLabel) }

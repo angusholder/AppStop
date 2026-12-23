@@ -70,8 +70,13 @@ data class Rule(
     }
 }
 
-fun duration(milliseconds: Long): String {
-    val seconds = (milliseconds.coerceAtLeast(0) + 999) / 1000
+fun Duration.countdownSeconds(): Long {
+    if (isNegative) return 0
+    return if (nano == 0) seconds else seconds + 1
+}
+
+fun Duration.formatCountdown(): String {
+    val seconds = countdownSeconds()
     val hours = if (seconds >= 3600) "${seconds / 3600}h " else ""
     return hours + "%dm%02d".format(seconds / 60 % 60, seconds % 60)
 }
@@ -94,29 +99,30 @@ fun Context.saveSchedules(schedules: List<Rule>) {
     store.edit().putString("rules", encoded).apply()
 }
 
-fun Context.remainingMillis(rule: Rule, now: ZonedDateTime): Long {
-    val usedMillis = Usage.read(this, rule.usageKey(now))
-    return (rule.limit.toMillis() - usedMillis).coerceAtLeast(0)
+fun Context.remainingTime(rule: Rule, now: ZonedDateTime): Duration {
+    val used = Usage.read(this, rule.usageKey(now))
+    return (rule.limit - used).coerceAtLeast(Duration.ZERO)
 }
 
 // Activity and service access these counters on the main thread. Batch disk writes
 // during uninterrupted usage and checkpoint immediately at a block or app switch.
 object Usage {
-    private val pending = mutableMapOf<String, Long>()
-    private var lastFlush = 0L
+    private val pending = mutableMapOf<String, Duration>()
+    private val flushInterval = Duration.ofSeconds(10)
+    private var lastFlush: Instant = Instant.EPOCH
 
-    fun read(context: Context, key: String): Long = pending[key] ?: context.store.getLong(key, 0)
+    fun read(context: Context, key: String): Duration =
+        pending[key] ?: Duration.ofMillis(context.store.getLong(key, 0))
 
-    fun add(context: Context, rule: Rule, now: ZonedDateTime, amount: Long) {
+    fun add(context: Context, rule: Rule, now: ZonedDateTime, amount: Duration) {
         for (daily in listOf(false, true)) {
             val key = rule.usageKey(now, daily)
             pending[key] = read(context, key) + amount
         }
-        if (
-            now.toInstant().toEpochMilli() - lastFlush >= 10000 ||
-                context.remainingMillis(rule, now) == 0L
-        )
+        val sinceLastFlush = Duration.between(lastFlush, now.toInstant())
+        if (sinceLastFlush >= flushInterval || context.remainingTime(rule, now).isZero) {
             flush(context)
+        }
     }
 
     fun flush(context: Context) {
@@ -135,9 +141,11 @@ object Usage {
                 }
                 .toSet()
         context.store.all.keys.filter { it != "rules" && it !in keep }.forEach { edit.remove(it) }
-        pending.filterKeys { it in keep }.forEach { (key, value) -> edit.putLong(key, value) }
+        pending
+            .filterKeys { it in keep }
+            .forEach { (key, value) -> edit.putLong(key, value.toMillis()) }
         edit.apply()
         pending.clear()
-        lastFlush = System.currentTimeMillis()
+        lastFlush = now.toInstant()
     }
 }

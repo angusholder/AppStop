@@ -248,7 +248,7 @@ private fun Home() {
                 items(rules, key = { it.id }) { schedule ->
                     val selected = apps.filter { it.pkg in schedule.apps }
                     val active = schedule.isActive(now)
-                    val remainingMillis = context.remainingMillis(schedule, now)
+                    val remaining: Duration = context.remainingTime(schedule, now)
                     Column(
                         card
                             .clickable {
@@ -283,8 +283,8 @@ private fun Home() {
                                 " · " +
                                 when {
                                     !active -> "${schedule.limit.toMinutes()} min"
-                                    remainingMillis == 0L -> "Blocked"
-                                    else -> duration(remainingMillis) + " remaining"
+                                    remaining.isZero -> "Blocked"
+                                    else -> remaining.formatCountdown() + " remaining"
                                 },
                         )
                     }

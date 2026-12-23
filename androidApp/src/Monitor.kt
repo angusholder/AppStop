@@ -101,15 +101,15 @@ class Monitor : Service() {
 
         recordUsage(activeSchedules, now)
         val currentRule: Rule? = activeSchedules.find { foregroundPackage in it.apps }
-        val remaining = currentRule?.let { remainingMillis(it, now) }
-        if (currentRule != null && remaining != null && remaining > 0L) {
+        val remaining: Duration? = currentRule?.let { remainingTime(it, now) }
+        if (currentRule != null && remaining != null && !remaining.isZero) {
             notification.showRemaining(foregroundPackage, currentRule, remaining)
         } else {
             notification.showMonitoring()
         }
-        if (currentRule != null && remaining == 0L) {
+        if (currentRule != null && remaining == Duration.ZERO) {
             val blockDuration = Duration.between(now, currentRule.blockEnd(now))
-            showBlockScreen(foregroundPackage, blockDuration.toMillis())
+            showBlockScreen(foregroundPackage, blockDuration)
         } else {
             hideBlockScreen()
         }
@@ -133,26 +133,24 @@ class Monitor : Service() {
         var cursor = if (initial) nowMillis else lastPollMillis
 
         fun chargeUntil(timestamp: Long) {
-            val elapsedMillis = timestamp - cursor
+            val elapsed = Duration.ofMillis(timestamp - cursor)
             cursor = timestamp
-            if (initial || elapsedMillis <= 0 || panel != null) return
+            if (initial || elapsed <= Duration.ZERO || panel != null) return
             val rule = activeSchedules.find { foregroundPackage in it.apps } ?: return
-            val chargedMillis = minOf(elapsedMillis, remainingMillis(rule, now))
-            if (chargedMillis > 0) {
-                Usage.add(this, rule, now, chargedMillis)
+            val charged = minOf(elapsed, remainingTime(rule, now))
+            if (!charged.isZero) {
+                Usage.add(this, rule, now, charged)
             }
         }
 
         while (events != null && events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
-                @Suppress("DEPRECATION")
-                UsageEvents.Event.MOVE_TO_FOREGROUND -> {
+                @Suppress("DEPRECATION") UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                     chargeUntil(event.timeStamp)
                     foregroundPackage = event.packageName
                 }
-                @Suppress("DEPRECATION")
-                UsageEvents.Event.MOVE_TO_BACKGROUND ->
+                @Suppress("DEPRECATION") UsageEvents.Event.MOVE_TO_BACKGROUND ->
                     if (event.packageName == foregroundPackage) {
                         chargeUntil(event.timeStamp)
                         Usage.flush(this)
@@ -178,7 +176,7 @@ class Monitor : Service() {
         )
     }
 
-    private fun showBlockScreen(appPackage: String, remainingBlockMillis: Long) {
+    private fun showBlockScreen(appPackage: String, remainingBlockTime: Duration) {
         if (blockedPackage != appPackage) {
             hideBlockScreen()
             val app =
@@ -235,6 +233,6 @@ class Monitor : Service() {
             panel = layout
             blockedPackage = appPackage
         }
-        counter.text = "Block ends in " + duration(remainingBlockMillis)
+        counter.text = "Block ends in " + remainingBlockTime.formatCountdown()
     }
 }
