@@ -78,5 +78,5 @@ Open a child screen listing installed apps with launcher entries alphabetically,
 ## Out of scope
 
 - Blocking websites or counting browser use toward a corresponding app's allowance.
-- Platforms other than Android. The multiplatform layout comes from the Kotlin Toolchain template.
+- Platforms other than Android.
 - Play Store distribution. This app is for personal use.
