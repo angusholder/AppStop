@@ -53,7 +53,7 @@ Arrange the controls from top to bottom.
 
 ### App picker
 
-Open a child screen listing all installed apps alphabetically, with each app's icon, name and checkbox. Show package names for duplicate labels. Pre-check the draft's current selection. Tapping a row toggles its checkbox without closing the picker. Back returns to the editor with the updated selection, preserving all other draft fields. The user can temporarily clear all selections, but saving requires at least one app.
+Open a child screen listing installed apps with launcher entries alphabetically, once per package, with each app's icon, name and checkbox. Show package names for duplicate labels. Pre-check the draft's current selection. Tapping a row toggles its checkbox without closing the picker. Back returns to the editor with the updated selection, preserving all other draft fields. The user can temporarily clear all selections, but saving requires at least one app.
 
 ### BlockedScreen
 

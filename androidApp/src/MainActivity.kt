@@ -2,7 +2,7 @@ package com.github.angusholder.appstop
 
 import android.app.*
 import android.content.*
-import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
@@ -82,9 +82,9 @@ private val card = wide.background(Color.White, RoundedCornerShape(25.dp))
 private val weekdays =
     listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
-private data class Entry(val info: ApplicationInfo, val label: String) {
-    val pkg
-        get() = info.packageName
+private data class Entry(val info: ResolveInfo, val label: String) {
+    val pkg: String
+        get() = info.activityInfo.packageName
 }
 
 @Composable
@@ -177,10 +177,14 @@ private fun Home() {
         produceState<List<Entry>?>(null) {
             value =
                 withContext(Dispatchers.IO) {
-                    context.packageManager
-                        .getInstalledApplications(0)
-                        .map {
-                            Entry(it, it.loadLabel(context.packageManager).toString())
+                    val launcherIntent =
+                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    val packageManager = context.packageManager
+                    packageManager
+                        .queryIntentActivities(launcherIntent, 0)
+                        .distinctBy { it.activityInfo.packageName }
+                        .map { activity ->
+                            Entry(activity, activity.loadLabel(packageManager).toString())
                         }
                         .sortedBy { it.label.lowercase() }
                 }
