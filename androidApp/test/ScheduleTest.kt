@@ -1,7 +1,8 @@
 package com.github.angusholder.appstop
 
-import java.util.Calendar
-import java.util.GregorianCalendar
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.ZonedDateTime
 import kotlin.test.*
 
 class ScheduleTest {
@@ -16,20 +17,20 @@ class ScheduleTest {
         assertFalse(sunday.conflicts(monday.copy(start = 480)))
         assertFalse(sunday.conflicts(monday.copy(apps = setOf("c"))))
         assertFalse(sunday.conflicts(sunday))
-        assertTrue(sunday.contains(6, 1080))
-        assertTrue(sunday.contains(0, 479))
-        assertFalse(sunday.contains(0, 480))
+        assertTrue(sunday.contains(DayOfWeek.SUNDAY, 1080))
+        assertTrue(sunday.contains(DayOfWeek.MONDAY, 479))
+        assertFalse(sunday.contains(DayOfWeek.MONDAY, 480))
     }
 
     @Test
     fun resetBoundaries() {
-        val now = GregorianCalendar(2026, Calendar.DECEMBER, 20, 21, 15)
-        assertTrue(sunday.active(now))
-        fun minutes(rule: Rule) = (rule.boundary(now, true) - now.timeInMillis) / 60000
+        val now = ZonedDateTime.parse("2026-12-20T21:15:00Z")
+        assertTrue(sunday.isActive(now))
+        fun minutes(rule: Rule): Long = Duration.between(now, rule.blockEnd(now)).toMinutes()
         assertEquals(45L, minutes(sunday))
         assertEquals(165L, minutes(sunday.copy(daily = true)))
         assertEquals(645L, minutes(sunday.copy(limit = 0)))
         assertEquals(5L, minutes(sunday.copy(end = 1280)))
-        assertFalse(sunday.copy(enabled = false).active(now))
+        assertFalse(sunday.copy(enabled = false).isActive(now))
     }
 }

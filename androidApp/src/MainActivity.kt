@@ -23,11 +23,11 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.core.graphics.drawable.toBitmap
-import java.util.Calendar
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
-import org.json.JSONArray
 
-fun Context.usageAllowed() =
+fun Context.usageAllowed(): Boolean =
     getSystemService(AppOpsManager::class.java)
         .checkOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS,
@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resume++
-        if (usageAllowed() && Settings.canDrawOverlays(this)) monitor()
+        if (usageAllowed() && Settings.canDrawOverlays(this)) updateMonitoringService()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -121,7 +121,7 @@ private fun IconFor(entry: Entry, size: Int = 32) {
 
 @Composable
 private fun Permissions(usage: Boolean, overlay: Boolean, resume: Int) {
-    val ctx = LocalContext.current
+    val context = LocalContext.current
     var requested by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     LaunchedEffect(resume) {
@@ -135,12 +135,12 @@ private fun Permissions(usage: Boolean, overlay: Boolean, resume: Int) {
             Intent(
                 if (!usage) Settings.ACTION_USAGE_ACCESS_SETTINGS
                 else Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + ctx.packageName),
+                Uri.parse("package:" + context.packageName),
             )
         try {
-            ctx.startActivity(intent)
+            context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            ctx.startActivity(Intent(intent.action))
+            context.startActivity(Intent(intent.action))
         }
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
@@ -172,20 +172,20 @@ private fun Permissions(usage: Boolean, overlay: Boolean, resume: Int) {
 
 @Composable
 private fun Home() {
-    val ctx = LocalContext.current
+    val context = LocalContext.current
     val entries by
         produceState<List<Entry>?>(null) {
             value =
                 withContext(Dispatchers.IO) {
-                    ctx.packageManager
+                    context.packageManager
                         .getInstalledApplications(0)
                         .map {
-                            Entry(it, it.loadLabel(ctx.packageManager).toString())
+                            Entry(it, it.loadLabel(context.packageManager).toString())
                         }
                         .sortedBy { it.label.lowercase() }
                 }
         }
-    var rules by remember { mutableStateOf(ctx.rules()) }
+    var rules by remember { mutableStateOf(context.loadSchedules()) }
     var draft by remember { mutableStateOf<Rule?>(null) }
     var picker by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -193,16 +193,16 @@ private fun Home() {
     val apps = entries.orEmpty()
     fun save(list: List<Rule>) {
         rules = list
-        ctx.store.edit().putString("rules", JSONArray(list.map { it.json() }).toString()).apply()
-        ctx.monitor()
+        context.saveSchedules(list)
+        context.updateMonitoringService()
         draft = null
     }
     if (rule == null) {
-        var now by remember { mutableStateOf(Calendar.getInstance()) }
+        var now by remember { mutableStateOf(ZonedDateTime.now()) }
         LaunchedEffect(Unit) {
             while (true) {
                 delay(1000)
-                now = Calendar.getInstance()
+                now = ZonedDateTime.now()
             }
         }
         Column(Modifier.fillMaxSize().padding(vertical = 12.dp), verticalArrangement = gap) {
@@ -210,43 +210,46 @@ private fun Home() {
             LazyColumn(Modifier.weight(1f), verticalArrangement = gap) {
                 if (rules.isEmpty())
                     item { Line { Text("Tap + Add to set a shared time limit for your apps.") } }
-                items(rules, key = { it.id }) { r ->
-                    val selected = apps.filter { it.pkg in r.apps }
-                    val active = r.active(now)
-                    val left = ctx.remaining(r, now)
+                items(rules, key = { it.id }) { schedule ->
+                    val selected = apps.filter { it.pkg in schedule.apps }
+                    val active = schedule.isActive(now)
+                    val remainingMillis = context.remainingMillis(schedule, now)
                     Column(
                         card
                             .clickable {
-                                draft = r
+                                draft = schedule
                                 error = ""
                             }
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Label(r.name.ifBlank { selected.title().ifBlank { r.apps.joinToString() } })
+                        Label(
+                            schedule.name.ifBlank {
+                                selected.title().ifBlank { schedule.apps.joinToString() }
+                            },
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             selected.take(6).forEach { IconFor(it) }
                         }
                         Text(
                             when {
-                                !r.enabled -> "○ Disabled"
+                                !schedule.enabled -> "○ Disabled"
                                 !active -> "○ Inactive"
                                 else ->
                                     "● Active until " +
-                                        android.text.format.DateFormat.format(
-                                            "HH:mm",
-                                            r.boundary(now, false),
-                                        )
+                                        schedule
+                                            .rangeEnd(now)
+                                            .format(DateTimeFormatter.ofPattern("HH:mm"))
                             },
                             color = if (active) Color(0xff0864b9) else Muted,
                         )
                         Text(
-                            (if (r.daily) "Daily" else "Hourly") +
+                            (if (schedule.daily) "Daily" else "Hourly") +
                                 " · " +
                                 when {
-                                    !active -> "${r.limit} min"
-                                    left == 0L -> "Blocked"
-                                    else -> duration(left) + " remaining"
+                                    !active -> "${schedule.limit} min"
+                                    remainingMillis == 0L -> "Blocked"
+                                    else -> duration(remainingMillis) + " remaining"
                                 },
                         )
                     }
@@ -364,27 +367,27 @@ private fun Home() {
     }
 }
 
-private fun List<Entry>.title() = joinToString { it.label }
+private fun List<Entry>.title(): String = joinToString { it.label }
 
 @Composable
 private fun ColumnScope.Editor(
-    r: Rule,
+    schedule: Rule,
     selected: List<Entry>,
     update: (Rule) -> Unit,
     pick: () -> Unit,
     delete: (() -> Unit)?,
 ) {
-    val ctx = LocalContext.current
+    val context = LocalContext.current
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = gap) {
         var name by
             remember(selected.map { it.pkg }) {
-                mutableStateOf(r.name.ifBlank { selected.title() })
+                mutableStateOf(schedule.name.ifBlank { selected.title() })
             }
         TextField(
             name,
             {
                 name = it
-                update(r.copy(name = it.trim()))
+                update(schedule.copy(name = it.trim()))
             },
             wide,
             label = { Text("Schedule name") },
@@ -410,16 +413,18 @@ private fun ColumnScope.Editor(
             Row(wide.background(Pale, CircleShape).padding(4.dp)) {
                 listOf("Daily", "Hourly").forEach { mode ->
                     val daily = mode == "Daily"
-                    val on = daily == r.daily
+                    val on = daily == schedule.daily
                     Box(
                         Modifier.weight(1f)
                             .height(36.dp)
                             .background(if (on) Blue else Color.Transparent, CircleShape)
                             .clickable {
                                 update(
-                                    r.copy(
+                                    schedule.copy(
                                         daily = daily,
-                                        limit = if (daily) r.limit else r.limit.coerceAtMost(59),
+                                        limit =
+                                            if (daily) schedule.limit
+                                            else schedule.limit.coerceAtMost(59),
                                     ),
                                 )
                             },
@@ -435,37 +440,37 @@ private fun ColumnScope.Editor(
             }
             Box(wide.height(270.dp), contentAlignment = Alignment.Center) {
                 Spacer(wide.height(32.dp).background(Pale, RoundedCornerShape(8.dp)))
-                key(r.daily) {
+                key(schedule.daily) {
                     Row {
-                        if (r.daily)
-                            Wheel(r.limit / 60, 24, "h") {
-                                update(r.copy(limit = it * 60 + r.limit % 60))
+                        if (schedule.daily)
+                            Wheel(schedule.limit / 60, 24, "h") {
+                                update(schedule.copy(limit = it * 60 + schedule.limit % 60))
                             }
-                        Wheel(r.limit % 60, 60, "min") {
-                            update(r.copy(limit = r.limit / 60 * 60 + it))
+                        Wheel(schedule.limit % 60, 60, "min") {
+                            update(schedule.copy(limit = schedule.limit / 60 * 60 + it))
                         }
                     }
                 }
             }
-            Text(if (r.daily) "per day" else "per hour", color = Muted)
+            Text(if (schedule.daily) "per day" else "per hour", color = Muted)
         }
         Column(card.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(wide, verticalAlignment = Alignment.CenterVertically) {
                 Label("Times")
                 Spacer(Modifier.weight(1f))
                 Text("All day long  ", color = Muted)
-                Switch(r.all, { update(r.copy(all = it)) })
+                Switch(schedule.all, { update(schedule.copy(all = it)) })
             }
-            if (!r.all)
+            if (!schedule.all)
                 Row(wide, horizontalArrangement = Arrangement.SpaceBetween) {
-                    listOf(r.start, r.end).forEachIndexed { i, t ->
+                    listOf(schedule.start, schedule.end).forEachIndexed { i, t ->
                         TextButton({
                             TimePickerDialog(
-                                    ctx,
+                                    context,
                                     { _, h, m ->
                                         update(
-                                            if (i == 0) r.copy(start = h * 60 + m)
-                                            else r.copy(end = h * 60 + m),
+                                            if (i == 0) schedule.copy(start = h * 60 + m)
+                                            else schedule.copy(end = h * 60 + m),
                                         )
                                     },
                                     t / 60,
@@ -480,7 +485,7 @@ private fun ColumnScope.Editor(
                 }
         }
         Column(card.padding(16.dp), verticalArrangement = gap) {
-            val days = weekdays.filterIndexed { i, _ -> r.days and (1 shl i) != 0 }
+            val days = weekdays.filterIndexed { i, _ -> schedule.days and (1 shl i) != 0 }
             Row(wide, horizontalArrangement = Arrangement.SpaceBetween) {
                 Label("Days")
                 Text(
@@ -503,7 +508,9 @@ private fun ColumnScope.Editor(
                                 contentDescription = d
                                 this.selected = on
                             }
-                            .clickable { update(r.copy(days = r.days xor (1 shl i))) },
+                            .clickable {
+                                update(schedule.copy(days = schedule.days xor (1 shl i)))
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -518,7 +525,7 @@ private fun ColumnScope.Editor(
         Line {
             Label("Enabled")
             Spacer(Modifier.weight(1f))
-            Switch(r.enabled, { update(r.copy(enabled = it)) })
+            Switch(schedule.enabled, { update(schedule.copy(enabled = it)) })
         }
         if (delete != null) TextButton(delete, wide) { Text("Delete schedule", color = Color.Red) }
     }

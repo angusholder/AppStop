@@ -1,6 +1,7 @@
 product: android/app
 
 dependencies:
+  - $kotlin.serialization.json
   - $compose.material3
   - $compose.foundation
   - $compose.ui
@@ -10,6 +11,9 @@ dependencies:
 
 settings:
   compose: enabled
+  kotlin:
+    serialization: enabled
   android:
+    minSdk: 28
     applicationId: com.github.angusholder.appstop
     namespace: com.github.angusholder.appstop

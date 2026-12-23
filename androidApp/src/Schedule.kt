@@ -1,11 +1,15 @@
 package com.github.angusholder.appstop
 
 import android.content.Context
-import java.util.Calendar
+import android.content.SharedPreferences
+import java.time.*
+import java.time.temporal.ChronoUnit
 import java.util.UUID
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
+@Serializable
 data class Rule(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
@@ -18,101 +22,89 @@ data class Rule(
     val limit: Int = 15,
     val enabled: Boolean = true,
 ) {
-    fun contains(day: Int, minute: Int): Boolean {
-        fun selected(d: Int) = days and (1 shl ((d + 7) % 7)) != 0
-        return when {
-            all -> selected(day)
-            start < end -> selected(day) && minute in start until end
-            else -> selected(day) && minute >= start || selected(day - 1) && minute < end
+    // Monday is bit zero. Overnight ranges use the weekday on which they start.
+    private fun includesDay(day: DayOfWeek): Boolean {
+        val mask = 1 shl (day.value - 1)
+        return days and mask != 0
+    }
+
+    fun contains(day: DayOfWeek, minute: Int): Boolean {
+        if (all) return includesDay(day)
+        if (start < end) return includesDay(day) && minute in start until end
+        val beforeMidnight = includesDay(day) && minute >= start
+        val afterMidnight = includesDay(day.minus(1)) && minute < end
+        return beforeMidnight || afterMidnight
+    }
+
+    fun conflicts(other: Rule): Boolean {
+        if (id == other.id || apps.none { it in other.apps }) return false
+        // Overlap can only begin at midnight or when one of the two ranges starts.
+        val possibleStarts = listOf(0, start, other.start)
+        return DayOfWeek.values().any { day ->
+            possibleStarts.any { minute -> contains(day, minute) && other.contains(day, minute) }
         }
     }
 
-    fun conflicts(other: Rule) =
-        id != other.id &&
-            apps.any { it in other.apps } &&
-            (0..6).any { d ->
-                listOf(0, start, other.start).any { contains(d, it) && other.contains(d, it) }
-            }
-
-    fun active(c: Calendar) = enabled && contains((c[Calendar.DAY_OF_WEEK] + 5) % 7, c.minuteOfDay)
-
-    fun boundary(c: Calendar, reset: Boolean): Long {
-        val target = c.clone() as Calendar
-        val until = if (all) 1440 else end
-        if (until <= c.minuteOfDay) target.add(Calendar.DATE, 1)
-        target.set(Calendar.HOUR_OF_DAY, until / 60)
-        target.set(Calendar.MINUTE, until % 60)
-        target.set(Calendar.SECOND, 0)
-        target.set(Calendar.MILLISECOND, 0)
-        if (!reset || limit == 0) return target.timeInMillis
-        val next = c.clone() as Calendar
-        next.set(Calendar.MILLISECOND, 0)
-        next.set(Calendar.SECOND, 0)
-        next.set(Calendar.MINUTE, 0)
-        if (daily) next.set(Calendar.HOUR_OF_DAY, 0)
-        next.add(if (daily) Calendar.DATE else Calendar.HOUR_OF_DAY, 1)
-        return minOf(next.timeInMillis, target.timeInMillis)
+    fun isActive(now: ZonedDateTime): Boolean {
+        return enabled && contains(now.dayOfWeek, now.toLocalTime().toSecondOfDay() / 60)
     }
 
-    fun json() =
-        JSONObject()
-            .put("id", id)
-            .put("name", name)
-            .put("apps", JSONArray(apps))
-            .put("days", days)
-            .put("all", all)
-            .put("start", start)
-            .put("end", end)
-            .put("daily", daily)
-            .put("limit", limit)
-            .put("enabled", enabled)
+    fun rangeEnd(now: ZonedDateTime): ZonedDateTime {
+        val today = now.toLocalDate()
+        if (all) return today.plusDays(1).atStartOfDay(now.zone)
+        val endTime = LocalTime.of(end / 60, end % 60)
+        val endDate = if (now.toLocalTime() < endTime) today else today.plusDays(1)
+        return ZonedDateTime.ofLocal(endDate.atTime(endTime), now.zone, now.offset)
+    }
+
+    fun blockEnd(now: ZonedDateTime): ZonedDateTime {
+        val endOfRange = rangeEnd(now)
+        if (limit == 0) return endOfRange
+        val nextReset: ZonedDateTime =
+            if (daily) {
+                now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+            } else {
+                now.truncatedTo(ChronoUnit.HOURS).plusHours(1)
+            }
+        return minOf(endOfRange, nextReset)
+    }
+
+    fun usageKey(now: ZonedDateTime, dailyPeriod: Boolean = daily): String {
+        val date = "${now.year}-${now.dayOfYear}"
+        return if (dailyPeriod) "${id}day$date" else "${id}hour$date-${now.hour}"
+    }
 }
 
-val Calendar.minuteOfDay
-    get() = get(Calendar.HOUR_OF_DAY) * 60 + get(Calendar.MINUTE)
+fun time(minutes: Int): String = "%02d:%02d".format(minutes / 60, minutes % 60)
 
-fun time(m: Int) = "%02d:%02d".format(m / 60, m % 60)
-
-fun duration(ms: Long): String {
-    val s = (ms.coerceAtLeast(0) + 999) / 1000
-    return (if (s >= 3600) "${s/3600}h " else "") + "%dm%02d".format(s / 60 % 60, s % 60)
+fun duration(milliseconds: Long): String {
+    val seconds = (milliseconds.coerceAtLeast(0) + 999) / 1000
+    val hours = if (seconds >= 3600) "${seconds / 3600}h " else ""
+    return hours + "%dm%02d".format(seconds / 60 % 60, seconds % 60)
 }
 
-val Context.store
+private val Context.store: SharedPreferences
     get() = getSharedPreferences("schedules", Context.MODE_PRIVATE)
 
-fun Context.rules(): List<Rule> {
-    val data = JSONArray(store.getString("rules", "[]"))
-    return List(data.length()) { i ->
-        with(data.getJSONObject(i)) {
-            val list = getJSONArray("apps")
-            Rule(
-                getString("id"),
-                getString("name"),
-                List(list.length()) { list.getString(it) }.toSet(),
-                getInt("days"),
-                getBoolean("all"),
-                getInt("start"),
-                getInt("end"),
-                getBoolean("daily"),
-                getInt("limit"),
-                getBoolean("enabled"),
-            )
-        }
-    }
+internal val scheduleJson: Json = Json {
+    encodeDefaults = true
+    ignoreUnknownKeys = true
 }
 
-// Keep both periods so switching modes never grants back time already spent.
-fun Context.key(rule: Rule, c: Calendar, daily: Boolean = rule.daily) =
-    rule.id +
-        (if (daily) "day" else "hour") +
-        c[Calendar.YEAR] +
-        "-" +
-        c[Calendar.DAY_OF_YEAR] +
-        (if (daily) "" else "-" + c[Calendar.HOUR_OF_DAY])
+fun Context.loadSchedules(): List<Rule> {
+    val encoded = store.getString("rules", null) ?: return emptyList()
+    return scheduleJson.decodeFromString<List<Rule>>(encoded)
+}
 
-fun Context.remaining(rule: Rule, c: Calendar) =
-    (rule.limit * 60000L - Usage.read(this, key(rule, c))).coerceAtLeast(0)
+fun Context.saveSchedules(schedules: List<Rule>) {
+    val encoded = scheduleJson.encodeToString(schedules)
+    store.edit().putString("rules", encoded).apply()
+}
+
+fun Context.remainingMillis(rule: Rule, now: ZonedDateTime): Long {
+    val usedMillis = Usage.read(this, rule.usageKey(now))
+    return (Duration.ofMinutes(rule.limit.toLong()).toMillis() - usedMillis).coerceAtLeast(0)
+}
 
 // Activity and service access these counters on the main thread. Batch disk writes
 // during uninterrupted usage and checkpoint immediately at a block or app switch.
@@ -120,24 +112,36 @@ object Usage {
     private val pending = mutableMapOf<String, Long>()
     private var lastFlush = 0L
 
-    fun read(ctx: Context, key: String) = pending[key] ?: ctx.store.getLong(key, 0)
+    fun read(context: Context, key: String): Long = pending[key] ?: context.store.getLong(key, 0)
 
-    fun add(ctx: Context, rule: Rule, c: Calendar, amount: Long) {
+    fun add(context: Context, rule: Rule, now: ZonedDateTime, amount: Long) {
         for (daily in listOf(false, true)) {
-            val key = ctx.key(rule, c, daily)
-            pending[key] = read(ctx, key) + amount
+            val key = rule.usageKey(now, daily)
+            pending[key] = read(context, key) + amount
         }
-        if (c.timeInMillis - lastFlush >= 10000 || ctx.remaining(rule, c) == 0L) flush(ctx)
+        if (
+            now.toInstant().toEpochMilli() - lastFlush >= 10000 ||
+                context.remainingMillis(rule, now) == 0L
+        )
+            flush(context)
     }
 
-    fun flush(ctx: Context) {
+    fun flush(context: Context) {
         if (pending.isEmpty()) return
-        val edit = ctx.store.edit()
+        val edit = context.store.edit()
         // Only the current day and hour can affect future decisions.
-        val now = Calendar.getInstance()
-        val keep =
-            ctx.rules().flatMap { listOf(ctx.key(it, now, true), ctx.key(it, now, false)) }.toSet()
-        ctx.store.all.keys.filter { it != "rules" && it !in keep }.forEach { edit.remove(it) }
+        val now = ZonedDateTime.now()
+        val keep: Set<String> =
+            context
+                .loadSchedules()
+                .flatMap { rule ->
+                    listOf(
+                        rule.usageKey(now, dailyPeriod = true),
+                        rule.usageKey(now, dailyPeriod = false),
+                    )
+                }
+                .toSet()
+        context.store.all.keys.filter { it != "rules" && it !in keep }.forEach { edit.remove(it) }
         pending.filterKeys { it in keep }.forEach { (key, value) -> edit.putLong(key, value) }
         edit.apply()
         pending.clear()
