@@ -6,7 +6,6 @@ import java.time.*
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -14,52 +13,48 @@ data class Rule(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
     val apps: Set<String> = emptySet(),
-    val days: Int = 127,
+    @Serializable(with = WeekdaysSerializer::class)
+    val days: Set<DayOfWeek> = DayOfWeek.entries.toSet(),
     val all: Boolean = true,
-    val start: Int = 540,
-    val end: Int = 1020,
+    @Serializable(with = TimeMinutesSerializer::class) val start: LocalTime = LocalTime.of(9, 0),
+    @Serializable(with = TimeMinutesSerializer::class) val end: LocalTime = LocalTime.of(17, 0),
     val daily: Boolean = false,
-    val limit: Int = 15,
+    @Serializable(with = DurationMinutesSerializer::class)
+    val limit: Duration = Duration.ofMinutes(15),
     val enabled: Boolean = true,
 ) {
-    // Monday is bit zero. Overnight ranges use the weekday on which they start.
-    private fun includesDay(day: DayOfWeek): Boolean {
-        val mask = 1 shl (day.value - 1)
-        return days and mask != 0
-    }
-
-    fun contains(day: DayOfWeek, minute: Int): Boolean {
-        if (all) return includesDay(day)
-        if (start < end) return includesDay(day) && minute in start until end
-        val beforeMidnight = includesDay(day) && minute >= start
-        val afterMidnight = includesDay(day.minus(1)) && minute < end
+    fun contains(day: DayOfWeek, time: LocalTime): Boolean {
+        if (all) return day in days
+        if (start < end) return day in days && time >= start && time < end
+        // An overnight range belongs to the weekday on which it started.
+        val beforeMidnight = day in days && time >= start
+        val afterMidnight = day.minus(1) in days && time < end
         return beforeMidnight || afterMidnight
     }
 
     fun conflicts(other: Rule): Boolean {
         if (id == other.id || apps.none { it in other.apps }) return false
         // Overlap can only begin at midnight or when one of the two ranges starts.
-        val possibleStarts = listOf(0, start, other.start)
-        return DayOfWeek.values().any { day ->
-            possibleStarts.any { minute -> contains(day, minute) && other.contains(day, minute) }
+        val possibleStarts = listOf(LocalTime.MIDNIGHT, start, other.start)
+        return DayOfWeek.entries.any { day ->
+            possibleStarts.any { time -> contains(day, time) && other.contains(day, time) }
         }
     }
 
     fun isActive(now: ZonedDateTime): Boolean {
-        return enabled && contains(now.dayOfWeek, now.toLocalTime().toSecondOfDay() / 60)
+        return enabled && contains(now.dayOfWeek, now.toLocalTime())
     }
 
     fun rangeEnd(now: ZonedDateTime): ZonedDateTime {
         val today = now.toLocalDate()
         if (all) return today.plusDays(1).atStartOfDay(now.zone)
-        val endTime = LocalTime.of(end / 60, end % 60)
-        val endDate = if (now.toLocalTime() < endTime) today else today.plusDays(1)
-        return ZonedDateTime.ofLocal(endDate.atTime(endTime), now.zone, now.offset)
+        val endDate = if (now.toLocalTime() < end) today else today.plusDays(1)
+        return ZonedDateTime.ofLocal(endDate.atTime(end), now.zone, now.offset)
     }
 
     fun blockEnd(now: ZonedDateTime): ZonedDateTime {
         val endOfRange = rangeEnd(now)
-        if (limit == 0) return endOfRange
+        if (limit.isZero) return endOfRange
         val nextReset: ZonedDateTime =
             if (daily) {
                 now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
@@ -74,8 +69,6 @@ data class Rule(
         return if (dailyPeriod) "${id}day$date" else "${id}hour$date-${now.hour}"
     }
 }
-
-fun time(minutes: Int): String = "%02d:%02d".format(minutes / 60, minutes % 60)
 
 fun duration(milliseconds: Long): String {
     val seconds = (milliseconds.coerceAtLeast(0) + 999) / 1000
@@ -103,7 +96,7 @@ fun Context.saveSchedules(schedules: List<Rule>) {
 
 fun Context.remainingMillis(rule: Rule, now: ZonedDateTime): Long {
     val usedMillis = Usage.read(this, rule.usageKey(now))
-    return (Duration.ofMinutes(rule.limit.toLong()).toMillis() - usedMillis).coerceAtLeast(0)
+    return (rule.limit.toMillis() - usedMillis).coerceAtLeast(0)
 }
 
 // Activity and service access these counters on the main thread. Batch disk writes

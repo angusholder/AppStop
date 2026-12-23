@@ -26,8 +26,13 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.core.graphics.drawable.toBitmap
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 import kotlinx.coroutines.*
 
 fun Context.usageAllowed(): Boolean =
@@ -105,8 +110,8 @@ private val Pale = Color(0xffefefef)
 private val gap = Arrangement.spacedBy(14.dp)
 private val wide = Modifier.fillMaxWidth()
 private val card = wide.background(Color.White, RoundedCornerShape(25.dp))
-private val weekdays =
-    listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+private fun DayOfWeek.displayName(): String = getDisplayName(TextStyle.FULL, Locale.ENGLISH)
 
 private data class Entry(val info: ResolveInfo, val label: String) {
     val pkg: String
@@ -277,7 +282,7 @@ private fun Home() {
                             (if (schedule.daily) "Daily" else "Hourly") +
                                 " · " +
                                 when {
-                                    !active -> "${schedule.limit} min"
+                                    !active -> "${schedule.limit.toMinutes()} min"
                                     remainingMillis == 0L -> "Blocked"
                                     else -> duration(remainingMillis) + " remaining"
                                 },
@@ -379,7 +384,7 @@ private fun Home() {
                 error =
                     when {
                         rule.apps.isEmpty() -> "Select at least one app."
-                        rule.days == 0 -> "Select at least one day."
+                        rule.days.isEmpty() -> "Select at least one day."
                         !rule.all && rule.start == rule.end ->
                             "Choose different start and end times."
                         conflict != null ->
@@ -407,7 +412,6 @@ private fun ColumnScope.Editor(
     pick: () -> Unit,
     delete: (() -> Unit)?,
 ) {
-    val context = LocalContext.current
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = gap) {
         var name by
             remember(selected.map { it.pkg }) {
@@ -454,7 +458,8 @@ private fun ColumnScope.Editor(
                                         daily = daily,
                                         limit =
                                             if (daily) schedule.limit
-                                            else schedule.limit.coerceAtMost(59),
+                                            else
+                                                schedule.limit.coerceAtMost(Duration.ofMinutes(59)),
                                     ),
                                 )
                             },
@@ -472,12 +477,19 @@ private fun ColumnScope.Editor(
                 Spacer(wide.height(32.dp).background(Pale, RoundedCornerShape(8.dp)))
                 key(schedule.daily) {
                     Row {
-                        if (schedule.daily)
-                            Wheel(schedule.limit / 60, 24, "h") {
-                                update(schedule.copy(limit = it * 60 + schedule.limit % 60))
+                        val hours = schedule.limit.toHours()
+                        val minutes = schedule.limit.minusHours(hours).toMinutes()
+                        if (schedule.daily) {
+                            Wheel(hours.toInt(), 24, "h") { selectedHours ->
+                                val limit =
+                                    Duration.ofHours(selectedHours.toLong()).plusMinutes(minutes)
+                                update(schedule.copy(limit = limit))
                             }
-                        Wheel(schedule.limit % 60, 60, "min") {
-                            update(schedule.copy(limit = schedule.limit / 60 * 60 + it))
+                        }
+                        Wheel(minutes.toInt(), 60, "min") { selectedMinutes ->
+                            val limit =
+                                Duration.ofHours(hours).plusMinutes(selectedMinutes.toLong())
+                            update(schedule.copy(limit = limit))
                         }
                     }
                 }
@@ -493,58 +505,41 @@ private fun ColumnScope.Editor(
             }
             if (!schedule.all)
                 Row(wide, horizontalArrangement = Arrangement.SpaceBetween) {
-                    listOf(schedule.start, schedule.end).forEachIndexed { i, t ->
-                        TextButton({
-                            TimePickerDialog(
-                                    context,
-                                    { _, h, m ->
-                                        update(
-                                            if (i == 0) schedule.copy(start = h * 60 + m)
-                                            else schedule.copy(end = h * 60 + m),
-                                        )
-                                    },
-                                    t / 60,
-                                    t % 60,
-                                    true,
-                                )
-                                .show()
-                        }) {
-                            Text((if (i == 0) "Start " else "End ") + time(t))
-                        }
-                    }
+                    TimeButton("Start", schedule.start) { update(schedule.copy(start = it)) }
+                    TimeButton("End", schedule.end) { update(schedule.copy(end = it)) }
                 }
         }
         Column(card.padding(16.dp), verticalArrangement = gap) {
-            val days = weekdays.filterIndexed { i, _ -> schedule.days and (1 shl i) != 0 }
+            val days = schedule.days
             Row(wide, horizontalArrangement = Arrangement.SpaceBetween) {
                 Label("Days")
                 Text(
                     when (days.size) {
                         7 -> "Every day"
-                        1 -> "Every " + days.first()
+                        1 -> "Every " + days.single().displayName()
                         else -> "${days.size} days"
                     },
                     color = Muted,
                 )
             }
             Row(wide, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                weekdays.forEachIndexed { i, d ->
-                    val on = d in days
+                DayOfWeek.entries.forEach { day ->
+                    val on = day in days
                     Box(
                         Modifier.weight(1f)
                             .aspectRatio(1f)
                             .background(if (on) Blue else Pale, CircleShape)
                             .semantics {
-                                contentDescription = d
+                                contentDescription = day.displayName()
                                 this.selected = on
                             }
                             .clickable {
-                                update(schedule.copy(days = schedule.days xor (1 shl i)))
+                                update(schedule.copy(days = if (on) days - day else days + day))
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            d.take(1),
+                            day.displayName().take(1),
                             color = if (on) Color.White else Muted,
                             fontWeight = FontWeight.Bold,
                         )
@@ -593,5 +588,24 @@ private fun RowScope.Wheel(value: Int, count: Int, unit: String, change: (Int) -
                     )
             }
         }
+    }
+}
+
+@Composable
+private fun TimeButton(label: String, time: LocalTime, onChange: (LocalTime) -> Unit) {
+    val context = LocalContext.current
+    TextButton(
+        onClick = {
+            TimePickerDialog(
+                    context,
+                    { _, hour, minute -> onChange(LocalTime.of(hour, minute)) },
+                    time.hour,
+                    time.minute,
+                    true,
+                )
+                .show()
+        },
+    ) {
+        Text("$label $time")
     }
 }
