@@ -22,6 +22,7 @@ fun Context.updateMonitoringService() {
 }
 
 class Monitor : Service() {
+    private lateinit var notification: MonitorNotification
     private val handler = Handler(Looper.getMainLooper())
     private val windowManager: WindowManager by lazy { getSystemService(WindowManager::class.java) }
     private val usageManager: UsageStatsManager by lazy {
@@ -44,26 +45,8 @@ class Monitor : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val channel = "monitor"
-        val notification =
-            androidx.core.app.NotificationCompat.Builder(this, channel)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("AppStop")
-                .setContentText("Monitoring scheduled app limits")
-                .setOngoing(true)
-                .setContentIntent(
-                    PendingIntent.getActivity(
-                        this,
-                        0,
-                        Intent(this, MainActivity::class.java),
-                        PendingIntent.FLAG_IMMUTABLE,
-                    ),
-                )
-        getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(
-                NotificationChannel(channel, "Monitoring", NotificationManager.IMPORTANCE_LOW),
-            )
-        startForeground(1, notification.build())
+        notification = MonitorNotification(this)
+        startForeground(MonitorNotification.ID, notification.initial())
         registerReceiver(
             screenAndTimeReceiver,
             IntentFilter().apply {
@@ -78,6 +61,7 @@ class Monitor : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         schedules = loadSchedules()
+        notification.clearLabels()
         lastPollMillis = 0
         tick()
         return START_STICKY
@@ -117,7 +101,13 @@ class Monitor : Service() {
 
         recordUsage(activeSchedules, now)
         val currentRule: Rule? = activeSchedules.find { foregroundPackage in it.apps }
-        if (currentRule != null && remainingMillis(currentRule, now) == 0L) {
+        val remaining = currentRule?.let { remainingMillis(it, now) }
+        if (currentRule != null && remaining != null && remaining > 0L) {
+            notification.showRemaining(foregroundPackage, currentRule, remaining)
+        } else {
+            notification.showMonitoring()
+        }
+        if (currentRule != null && remaining == 0L) {
             val blockDuration = Duration.between(now, currentRule.blockEnd(now))
             showBlockScreen(foregroundPackage, blockDuration.toMillis())
         } else {
@@ -127,6 +117,7 @@ class Monitor : Service() {
     }
 
     private fun pauseMonitoring() {
+        notification.showMonitoring()
         Usage.flush(this)
         lastPollMillis = 0
         hideBlockScreen()
@@ -155,10 +146,12 @@ class Monitor : Service() {
         while (events != null && events.hasNextEvent()) {
             events.getNextEvent(event)
             when (event.eventType) {
+                @Suppress("DEPRECATION")
                 UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                     chargeUntil(event.timeStamp)
                     foregroundPackage = event.packageName
                 }
+                @Suppress("DEPRECATION")
                 UsageEvents.Event.MOVE_TO_BACKGROUND ->
                     if (event.packageName == foregroundPackage) {
                         chargeUntil(event.timeStamp)

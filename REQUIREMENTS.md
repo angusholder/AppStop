@@ -55,6 +55,10 @@ Arrange the controls from top to bottom.
 
 Open a child screen listing installed apps with launcher entries alphabetically, once per package, with each app's icon, name and checkbox. Show package names for duplicate labels. Pre-check the draft's current selection. Tapping a row toggles its checkbox without closing the picker. Back returns to the editor with the updated selection, preserving all other draft fields. The user can temporarily clear all selections, but saving requires at least one app.
 
+### Monitoring notification
+
+While an app has an active allowance, show its name and a live countdown in the ongoing low-priority AppStop notification, e.g. “12m 21s left in schedule New schedule”. Use AppStop’s icon and update silently. Return to the general monitoring message when leaving the app, locking the phone or exhausting the allowance. Request notification permission on Android 13 and later. Blocking must still work if notifications are denied.
+
 ### BlockedScreen
 
 - Show the blocked app's icon and name, e.g. “You've blocked Reddit”.

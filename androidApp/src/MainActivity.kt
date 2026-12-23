@@ -1,7 +1,9 @@
 package com.github.angusholder.appstop
 
+import android.Manifest
 import android.app.*
 import android.content.*
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.*
@@ -9,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
@@ -36,12 +39,35 @@ fun Context.usageAllowed(): Boolean =
         ) == AppOpsManager.MODE_ALLOWED
 
 class MainActivity : ComponentActivity() {
+    private val notificationPermission =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) {
+            /* Monitoring remains available when notification permission is declined. */
+        }
+
+    private fun requestNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (preferences.getBoolean("askedForNotifications", false)) return
+        if (
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+            return
+        preferences.edit().putBoolean("askedForNotifications", true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private var resume by mutableIntStateOf(0)
 
     override fun onResume() {
         super.onResume()
         resume++
-        if (usageAllowed() && Settings.canDrawOverlays(this)) updateMonitoringService()
+        if (usageAllowed() && Settings.canDrawOverlays(this)) {
+            requestNotificationsOnce()
+            updateMonitoringService()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
